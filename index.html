@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>CFA West Chester — Packing Checklist</title>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet"/>
+<script src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone@7.24.7/babel.min.js"></script>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#fbf2e7;font-family:'DM Sans',Arial,sans-serif;color:#004f71;-webkit-font-smoothing:antialiased}
+input,button{font-family:'DM Sans',Arial,sans-serif}
+::-webkit-scrollbar{height:6px;width:6px}::-webkit-scrollbar-track{background:#e8ddd0}::-webkit-scrollbar-thumb{background:#c4b5a5;border-radius:3px}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useEffect,useCallback,useRef,useMemo}=React;
+
+// ── CONNECTION (same database as the main board, read-only on orders) ──────
+const FIREBASE_URL="https://catering-board-default-rtdb.firebaseio.com";
+const FB_ORDERS=`${FIREBASE_URL}/orders.json`;
+const FB_SIMPLE=`${FIREBASE_URL}/simple_checked.json`;   // isolated node — never touches the main board's "checked"
+
+async function fbRead(path){try{const r=await fetch(path);if(!r.ok)return null;return await r.json();}catch{return null;}}
+async function fbPatch(path,data){try{await fetch(path,{method:"PATCH",headers:{"Content-Type":"application/json"},body:JSON.stringify(data)});}catch{}}
+
+// ── COLORS (CFA brand subset, copied from the main board) ──────────────────
+const RED="#dd0033",YELLOW="#ffb549",GREEN="#249e6b",ORANGE="#e35205",LBLUE="#3eb1c8",DBLUE="#004f71",PINK="#f00a64",
+      CREAM="#fbf2e7",W="#FFFFFF",GRAY="#F5F0E8",BDR="#E8DDD0",TXT="#004f71",SOFT="#5a6e7a",MUT="#8a9ba8";
+const IC={
+  hot_del:{bg:"#FEF0E8",border:ORANGE,text:"#b34004",label:"HOT · DELIVERY"},
+  hot_pu :{bg:"#E8F6FA",border:LBLUE ,text:"#2a7d8f",label:"HOT · PICK-UP"},
+  cold   :{bg:"#E8F7F1",border:GREEN ,text:"#1a7550",label:"COLD"},
+  bev    :{bg:"#FFE6F0",border:PINK  ,text:"#9D174D",label:"GALLONS"}
+};
+const PG_COLOR ={bg:"#F5F3FF",border:"#C4B5FD",text:"#6D28D9"};
+const BOX_COLOR={bg:"#F1F5F9",border:"#94A3B8",text:"#334155"};
+const DONE_COLOR={bg:"#F0FDF4",border:GREEN,text:MUT};
+
+// ── HELPERS (copied VERBATIM from the main board so behavior stays identical) ──
+function isBev(n){const l=n.toLowerCase();return l.includes("gallon")||l.includes("lemonade")||l.includes("sweet tea")||l.includes("unsweetened")||l.includes("iced tea")||l.includes("juice")||l.includes("coffee")||l.includes("sunjoy")||l.includes("bottled water")||l.includes("dasani")||l.includes("milk")||l.includes("bag of ice");}
+function isMac(n){return n.toLowerCase().includes("mac")||n.toLowerCase().includes("macaroni");}
+function isHot(n){const l=n.toLowerCase().replace(/[®™]/g,"");
+  if(l.includes("nugget")||l.includes("strip")||(l.includes("grilled")&&l.includes("bundle"))||l.includes("jalap")||l.includes("chick-n-minis")||l.includes("minis tray"))return!l.includes("sub sandwich")&&!l.includes("chilled grilled");
+  if((l.includes("chicken sandwich")||l.includes("spicy sandwich")||l.includes("spicy deluxe")||l.includes("spicy chicken sandwich")||l.includes("chicken biscuit")||l.includes("spicy biscuit")||l.includes("bacon biscuit")||l.includes("sausage biscuit")||l.includes("buttery biscuit"))&&!l.includes("sub sandwich")&&!l.includes("chilled"))return true;
+  return false;
+}
+function isHotFood(name){return isHot(name)||isMac(name);}   // mac is kept warm → groups with hot
+function itemColor(name,isDel){if(isBev(name))return IC.bev;if(!isHot(name)&&!isMac(name))return IC.cold;return isDel?IC.hot_del:IC.hot_pu;}
+function isIndivEntree(n){const l=(n||"").toLowerCase().replace(/[®™]/g,"");if(l.includes("tray")||l.includes("packaged meal"))return false;if(/fruit|brownie|cookie|kale|parfait|mac/.test(l))return false;return /sandwich|spicy deluxe|wrap|nugget|biscuit|salad/.test(l);}
+function entreeCapacity(name){
+  const n=(name||"").toLowerCase().replace(/[®™]/g,"");
+  if(n.includes("bundle")||n.includes("jalap"))return 10;
+  const big=/large|\(200\)|\(75\)|\(24\)/.test(n),med=/medium|\(120\)|\(45\)/.test(n),sz=big?"large":med?"medium":"small";
+  if(n.includes("tray")){
+    if(n.includes("nugget")||n.includes("strip")||n.includes("minis"))return sz==="large"?25:sz==="medium"?15:8;
+    if(n.includes("wrap"))return sz==="large"?14:sz==="medium"?10:6;
+    if(n.includes("sub sandwich")||n.includes("chilled grilled"))return sz==="large"?16:sz==="medium"?12:6;
+    return 0;
+  }
+  return isIndivEntree(name)?1:0;
+}
+function normalizeTime(ts){
+  if(!ts)return ts;
+  const m=ts.trim().match(/^(\d{1,2}:\d{2})\s*(am|pm)?$/i);
+  if(!m)return ts;
+  const t=m[1],mer=(m[2]||"").toUpperCase(),h=parseInt(t.split(":")[0]);
+  if(!mer){if(h===12)return t+" PM";if(h>=1&&h<=6)return t+" PM";return t+" AM";}
+  return t+" "+mer;
+}
+const MONTHS=["January","February","March","April","May","June","July","August","September","October","November","December"];
+function normDate(s){
+  if(!s)return s;
+  let d=s.trim();
+  const sl=d.match(/(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4})?)?/);
+  if(sl){
+    const mo=parseInt(sl[1])-1,dy=parseInt(sl[2]),yr=sl[3]?parseInt(sl[3]):new Date().getFullYear();
+    const dt=new Date(yr<100?2000+yr:yr,mo,dy);
+    if(!isNaN(dt)){
+      const wdm=d.match(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s*/i);
+      const wd=wdm?wdm[1]:dt.toLocaleDateString("en-US",{weekday:"long"});
+      return`${wd}, ${MONTHS[dt.getMonth()]} ${dt.getDate()}`;
+    }
+  }
+  d=d.replace(/,?\s*\d{4}\s*$/,"").trim();
+  d=d.replace(/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\s+/i,(m,w)=>w+", ");
+  d=d.replace(/,\s*,/g,",").replace(/\/+$/,"").replace(/\s+/g," ").trim();
+  return d;
+}
+function todayStr(){return new Date().toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"});}
+function parseDt(s){if(!s)return null;try{const y=new Date().getFullYear();let d=new Date(s+", "+y);if(isNaN(d))d=new Date(s.replace(/^\w+,?\s*/,"")+", "+y);if(isNaN(d))d=new Date(s);return isNaN(d)?null:d;}catch{return null;}}
+function isPastDate(dateStr){
+  if(!dateStr)return false;
+  const today=new Date();today.setHours(0,0,0,0);
+  const d=parseDt(normDate(dateStr));
+  return d&&d<today;
+}
+function groupByDate(orders){
+  const g={};
+  for(const o of orders){
+    if(isPastDate(o.deliveryDate))continue;
+    const k=normDate(o.deliveryDate)||"Unknown";if(!g[k])g[k]=[];g[k].push(o);
+  }
+  return Object.entries(g).sort(([a],[b])=>{const t=todayStr();if(a===t)return -1;if(b===t)return 1;const da=parseDt(a),db=parseDt(b);if(da&&db)return da-db;return a.localeCompare(b);});
+}
+function toMin(t){
+  if(!t)return 0;t=normalizeTime(t)||t;
+  const p=t.split(" "),tm=p[0],mer=(p[1]||"").toLowerCase(),pts=tm.split(":");
+  let h=parseInt(pts[0]),m=parseInt(pts[1])||0;
+  if(mer==="pm"&&h!==12)h+=12;else if(mer==="am"&&h===12)h=0;
+  return h*60+m;
+}
+function qtyOf(it){return parseInt((String(it.quantity||"1").match(/^(\d+)/)||[,"1"])[1]);}
+
+// ── PAPER GOODS (counts derived exactly the way the main board's consolidate() does) ──
+function paperGoodsDetail(items,hasPG,pgMax){
+  if(!hasPG)return null;
+  let cups=0,cutlery=0,hasGallons=false;
+  for(const it of items){
+    const tc=qtyOf(it);
+    if(isBev(it.name)){cups+=tc*8;hasGallons=true;continue;}
+    if(String(it.name||"").toLowerCase().includes("packaged meal"))continue;
+    const cap=entreeCapacity(it.name);
+    if(cap>0)cutlery+=cap*tc;
+  }
+  const effCups=(pgMax>0)?Math.max(cups,pgMax):cups;
+  const parts=[];
+  if(cutlery>0)parts.push(`up to ${cutlery} cutlery kits`,`${cutlery} plates`);
+  if(effCups>0&&hasGallons)parts.push(`${effCups} cups`);
+  return parts.join(" · ");
+}
+
+// Bundles ship as hot grilled chicken + cold fixings. These are the COLD parts,
+// taken from the main board's getPacking() extras (the grilled chicken stays in Hot as the bundle line itself).
+function bundleColdParts(name){
+  const n=(name||"").toLowerCase().replace(/[®™]/g,"");
+  if(n.includes("jalap"))return["Lettuce/Tomato/Cheese Tray","Container of Bacon","Bag of 10 Multigrain Rolls","Container of Jalapeños"];
+  if(n.includes("grilled")&&n.includes("bundle"))return["Lettuce/Tomato/Cheese Tray","Container of Bacon","Bag of 10 Multigrain Rolls"];
+  return[];
+}
+
+// ── BUILD THE FLAT CHECKLIST FOR ONE ORDER ────────────────────────────────
+function buildLines(order){
+  const isDel=order.isDel||order.orderType==="delivery";
+  const items=(order.items||[]).filter(it=>it&&it.name&&!String(it.name).toLowerCase().includes("additional sauce"));
+  const foodItems=items.filter(it=>!isBev(it.name));
+  const hotItems=foodItems.filter(it=>isHotFood(it.name));
+  const coldItems=foodItems.filter(it=>!isHotFood(it.name));
+  const hot=hotItems.map((it,i)=>({key:`${order.id}:hot:${i}`,name:it.name,qty:qtyOf(it),color:itemColor(it.name,isDel)}));
+  const cold=coldItems.map((it,i)=>({key:`${order.id}:cold:${i}`,name:it.name,qty:qtyOf(it),color:IC.cold}));
+  // Break any bundle's cold fixings out into the Cold section, scaled by number of bundles.
+  hotItems.forEach((it,hi)=>{
+    const q=qtyOf(it);
+    bundleColdParts(it.name).forEach((p,pi)=>cold.push({key:`${order.id}:bcold:${hi}:${pi}`,name:p,qty:q,color:IC.cold}));
+  });
+  const gallons=items.filter(it=>isBev(it.name)).map((it,i)=>({key:`${order.id}:gal:${i}`,name:it.name,qty:qtyOf(it),color:IC.bev}));
+  const pg=[];
+  if(order.hasPaperGoods!==false){
+    pg.push({key:`${order.id}:pg`,name:"Paper Goods",qty:null,detail:paperGoodsDetail(order.items||[],true,order.pgMax||0),color:PG_COLOR});
+  }
+  const boxes=(order.packingContainers||[]).map((cn,i)=>({key:`${order.id}:box:${i}`,name:cn.name,qty:cn.qty||1,color:BOX_COLOR}));
+  return {hot,cold,gallons,pg,boxes,all:[...hot,...cold,...gallons,...pg,...boxes]};
+}
+
+// ── LIVE DATA HOOKS ───────────────────────────────────────────────────────
+function useOrders(){
+  const[orders,setOrders]=useState([]);const[ready,setReady]=useState(false);const lh=useRef("");
+  useEffect(()=>{
+    const load=async()=>{const d=await fbRead(FB_ORDERS);const arr=d?Object.values(d):[];const hash=JSON.stringify(arr.map(o=>({id:o.id,n:o.items?.length,p:o.hasPaperGoods,d:o.deliveryDate,c:(o.packingContainers||[]).map(x=>x.name+x.qty).join(",")})));if(hash!==lh.current){lh.current=hash;setOrders(arr);}setReady(true);};
+    load();const poll=setInterval(load,3000);return()=>clearInterval(poll);
+  },[]);
+  return[orders,ready];
+}
+function useChecks(){
+  const[checks,setLocal]=useState({});
+  useEffect(()=>{
+    const load=async()=>{const d=await fbRead(FB_SIMPLE);if(d)setLocal(d);};
+    load();const poll=setInterval(load,2500);return()=>clearInterval(poll);
+  },[]);
+  const toggle=useCallback(key=>{setLocal(prev=>{const nv=!prev[key];const next={...prev,[key]:nv};fbPatch(FB_SIMPLE,{[key]:nv});return next;});},[]);
+  const clearKeys=useCallback(keys=>{setLocal(prev=>{const next={...prev};const patch={};keys.forEach(k=>{next[k]=false;patch[k]=false;});fbPatch(FB_SIMPLE,patch);return next;});},[]);
+  return[checks,toggle,clearKeys];
+}
+
+// ── UI ────────────────────────────────────────────────────────────────────
+function Header(){
+  const[now,setNow]=useState(new Date());
+  useEffect(()=>{const t=setInterval(()=>setNow(new Date()),20000);return()=>clearInterval(t);},[]);
+  const time=now.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"});
+  const date=now.toLocaleDateString("en-US",{weekday:"long",month:"long",day:"numeric"});
+  return(<div style={{background:RED,color:W,padding:"16px 20px",display:"flex",justifyContent:"space-between",alignItems:"center",position:"sticky",top:0,zIndex:50,boxShadow:"0 2px 8px rgba(0,0,0,0.12)"}}>
+    <div style={{display:"flex",alignItems:"center",gap:10}}>
+      <span style={{fontSize:24}}>📦</span>
+      <div><div style={{fontWeight:800,fontSize:18,letterSpacing:"0.02em"}}>PACKING CHECKLIST</div><div style={{fontSize:12,opacity:0.85}}>West Chester Catering</div></div>
+    </div>
+    <div style={{textAlign:"right"}}><div style={{fontWeight:800,fontSize:18}}>{time}</div><div style={{fontSize:12,opacity:0.85}}>{date}</div></div>
+  </div>);
+}
+
+function DayTabs({grouped,selected,onSelect,today}){
+  return(<div style={{display:"flex",gap:8,overflowX:"auto",paddingBottom:10,marginBottom:14}}>
+    {grouped.map(([label,ords])=>{
+      const isSel=label===selected,isToday=label===today;
+      const wd=(label.split(",")[0]||"").slice(0,3).toUpperCase(),md=(label.split(",")[1]||"").trim();
+      return(<button key={label} onClick={()=>onSelect(label)} style={{flexShrink:0,cursor:"pointer",borderRadius:10,padding:"8px 15px",minWidth:78,
+        border:`1.5px solid ${isSel?RED:BDR}`,background:isSel?RED:W,color:isSel?W:TXT,textAlign:"center"}}>
+        <div style={{fontSize:13,fontWeight:800,letterSpacing:"0.03em"}}>{isToday?"TODAY":wd}</div>
+        <div style={{fontSize:11,fontWeight:600,opacity:0.85,marginTop:1}}>{md} · {ords.length}</div>
+      </button>);
+    })}
+  </div>);
+}
+
+function Legend(){
+  const chips=[IC.hot_del,IC.hot_pu,IC.cold,IC.bev];
+  return(<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:16}}>
+    {chips.map(c=>(<div key={c.label} style={{display:"flex",alignItems:"center",gap:6,background:c.bg,border:`1.5px solid ${c.border}`,borderRadius:8,padding:"4px 11px"}}>
+      <span style={{width:9,height:9,borderRadius:"50%",background:c.border}}></span>
+      <span style={{fontSize:11,fontWeight:700,color:c.text}}>{c.label}</span>
+    </div>))}
+  </div>);
+}
+
+function Row({line,on,toggle}){
+  const c=on?DONE_COLOR:line.color;
+  return(<button onClick={toggle} style={{width:"100%",display:"flex",alignItems:"center",gap:14,padding:"13px 14px",borderRadius:12,marginBottom:8,cursor:"pointer",textAlign:"left",
+    background:c.bg,border:`1.5px solid ${c.border}`,boxShadow:on?"none":"0 1px 2px rgba(0,0,0,0.05)"}}>
+    <span style={{flexShrink:0,width:30,height:30,borderRadius:8,border:`2px solid ${on?GREEN:c.border}`,background:on?GREEN:W,color:W,display:"flex",alignItems:"center",justifyContent:"center",fontSize:18,fontWeight:800}}>{on?"✓":""}</span>
+    <span style={{flex:1,minWidth:0}}>
+      <span style={{display:"block",fontSize:17,fontWeight:on?600:700,color:c.text,textDecoration:on?"line-through":"none"}}>{line.name}</span>
+      {line.detail&&<span style={{display:"block",fontSize:12,fontWeight:500,color:on?MUT:c.text,opacity:on?1:0.75,marginTop:2}}>{line.detail}</span>}
+    </span>
+    {line.qty!=null&&<span style={{flexShrink:0,fontSize:16,fontWeight:800,color:on?MUT:c.text,background:on?GRAY:W,border:`1px solid ${on?BDR:c.border}`,borderRadius:20,padding:"3px 12px"}}>×{line.qty}</span>}
+  </button>);
+}
+
+function OrderCard({order,checks,toggle,clearKeys}){
+  const[open,setOpen]=useState(false);
+  const lines=buildLines(order);
+  const done=lines.all.filter(l=>checks[l.key]).length,total=lines.all.length;
+  const packed=total>0&&done===total;
+  const isDel=order.isDel||order.orderType==="delivery";
+  const SectionLabel=({txt})=>(<div style={{fontSize:11,fontWeight:800,color:MUT,letterSpacing:"0.1em",textTransform:"uppercase",margin:"6px 2px 8px"}}>{txt}</div>);
+  return(<div style={{marginBottom:12,borderRadius:14,overflow:"hidden",border:`1px solid ${packed?GREEN:BDR}`,background:W,opacity:packed?0.7:1}}>
+    <div onClick={()=>setOpen(o=>!o)} style={{display:"flex",alignItems:"center",gap:12,padding:"14px 16px",cursor:"pointer",background:packed?"#F0FDF4":(isDel?"rgba(227,82,5,0.06)":"rgba(62,177,200,0.07)")}}>
+      <div style={{textAlign:"center",flexShrink:0,background:isDel?ORANGE:LBLUE,borderRadius:8,padding:"8px 10px",minWidth:78}}>
+        <div style={{fontSize:16,fontWeight:800,color:W,lineHeight:1}}>{order.deliveryTime||"--"}</div>
+        <div style={{fontSize:9,color:"rgba(255,255,255,0.8)",letterSpacing:"0.05em",marginTop:2}}>{isDel?"DELIVERY":"PICK-UP"}</div>
+      </div>
+      <div style={{flex:1,minWidth:0}}>
+        <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+          <span style={{fontWeight:800,fontSize:19,color:TXT}}>{order.customerName||"Guest"}</span>
+          {packed&&<span style={{background:GREEN,color:W,borderRadius:20,padding:"2px 11px",fontSize:12,fontWeight:800}}>PACKED ✓</span>}
+        </div>
+        <div style={{fontSize:12,fontWeight:700,marginTop:3,color:(order.hasPaperGoods!==false)?GREEN:RED}}>
+          {(order.hasPaperGoods!==false)?"PAPER GOODS: YES":"NO PAPER GOODS"}
+        </div>
+        {lines.boxes.length>0&&<div style={{fontSize:12,fontWeight:700,color:BOX_COLOR.text,marginTop:2}}>📦 {lines.boxes.map(b=>`${b.qty}× ${b.name}`).join(" · ")}</div>}
+      </div>
+      <div style={{flexShrink:0,textAlign:"right"}}>
+        <div style={{fontSize:18,fontWeight:800,color:packed?GREEN:DBLUE}}>{done}/{total}</div>
+        <div style={{fontSize:10,color:MUT}}>{open?"▲ close":"▼ open"}</div>
+      </div>
+    </div>
+    {open&&(<div style={{padding:"12px 14px 16px",background:CREAM,borderTop:`1px solid ${BDR}`}}>
+      {lines.hot.length>0&&<><SectionLabel txt="🔥 Hot"/>{lines.hot.map(l=><Row key={l.key} line={l} on={!!checks[l.key]} toggle={()=>toggle(l.key)}/>)}</>}
+      {lines.cold.length>0&&<><SectionLabel txt="❄️ Cold"/>{lines.cold.map(l=><Row key={l.key} line={l} on={!!checks[l.key]} toggle={()=>toggle(l.key)}/>)}</>}
+      {lines.gallons.length>0&&<><SectionLabel txt="🥤 Gallons"/>{lines.gallons.map(l=><Row key={l.key} line={l} on={!!checks[l.key]} toggle={()=>toggle(l.key)}/>)}</>}
+      {lines.pg.length>0&&<><SectionLabel txt="🧾 Paper Goods"/>{lines.pg.map(l=><Row key={l.key} line={l} on={!!checks[l.key]} toggle={()=>toggle(l.key)}/>)}</>}
+      {lines.boxes.length>0&&<><SectionLabel txt="📦 Packed In"/>{lines.boxes.map(l=><Row key={l.key} line={l} on={!!checks[l.key]} toggle={()=>toggle(l.key)}/>)}</>}
+      {total===0&&<div style={{fontSize:14,color:MUT,padding:"8px 2px"}}>No items on this order.</div>}
+      {done>0&&<button onClick={()=>clearKeys(lines.all.map(l=>l.key))} style={{marginTop:6,background:"transparent",border:`1px solid ${BDR}`,color:SOFT,borderRadius:8,padding:"8px 14px",fontSize:13,fontWeight:600,cursor:"pointer"}}>Uncheck all</button>}
+    </div>)}
+  </div>);
+}
+
+function App(){
+  const[orders,ready]=useOrders();
+  const[checks,toggle,clearKeys]=useChecks();
+  const today=todayStr();
+  const grouped=useMemo(()=>groupByDate(orders),[orders]);
+  const[sel,setSel]=useState(null);
+  useEffect(()=>{
+    const labels=grouped.map(g=>g[0]);
+    if(labels.length===0){if(sel!==null)setSel(null);return;}
+    if(!sel||!labels.includes(sel))setSel(labels.includes(today)?today:labels[0]);
+  },[grouped,sel,today]);
+
+  const current=grouped.find(g=>g[0]===sel);
+  const sortDay=(dayOrders)=>[...dayOrders].sort((a,b)=>{
+    const la=buildLines(a),lb=buildLines(b);
+    const pa=la.all.length>0&&la.all.every(l=>checks[l.key]);
+    const pb=lb.all.length>0&&lb.all.every(l=>checks[l.key]);
+    if(pa&&!pb)return 1;if(!pa&&pb)return -1;
+    return toMin(a.departTime||a.deliveryTime)-toMin(b.departTime||b.deliveryTime);
+  });
+
+  return(<div style={{minHeight:"100vh",background:CREAM}}>
+    <Header/>
+    <div style={{maxWidth:760,margin:"0 auto",padding:"18px 14px 60px"}}>
+      {!ready?(
+        <div style={{textAlign:"center",paddingTop:80,color:MUT}}><div style={{fontSize:40,marginBottom:10}}>⏳</div><div style={{fontSize:16,fontWeight:600}}>Loading orders…</div></div>
+      ):grouped.length===0?(
+        <div style={{textAlign:"center",paddingTop:80,color:MUT}}><div style={{fontSize:48,marginBottom:10}}>📭</div><div style={{fontSize:18,fontWeight:700,color:TXT}}>No active orders</div></div>
+      ):(<>
+        <DayTabs grouped={grouped} selected={sel} onSelect={setSel} today={today}/>
+        <Legend/>
+        {current&&(<div>
+          <div style={{display:"flex",alignItems:"center",gap:10,padding:"10px 14px",borderRadius:10,marginBottom:12,background:sel===today?RED:DBLUE,color:W}}>
+            <span style={{fontWeight:800,fontSize:16}}>{sel===today?"📅 TODAY · ":""}{sel}</span>
+            <span style={{background:"rgba(255,255,255,0.22)",borderRadius:20,padding:"2px 10px",fontSize:12,fontWeight:700}}>{current[1].length} order{current[1].length!==1?"s":""}</span>
+          </div>
+          {sortDay(current[1]).map(o=><OrderCard key={o.id} order={o} checks={checks} toggle={toggle} clearKeys={clearKeys}/>)}
+        </div>)}
+      </>)}
+    </div>
+  </div>);
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>);
+</script>
+</body>
+</html>
