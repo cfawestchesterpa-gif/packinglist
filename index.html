@@ -172,7 +172,7 @@ function useOrders(){
   const[orders,setOrders]=useState([]);const[ready,setReady]=useState(false);const lh=useRef("");
   useEffect(()=>{
     const load=async()=>{const d=await fbRead(FB_ORDERS);const arr=d?Object.values(d):[];const hash=JSON.stringify(arr.map(o=>({id:o.id,n:o.items?.length,p:o.hasPaperGoods,d:o.deliveryDate,c:(o.packingContainers||[]).map(x=>x.name+x.qty).join(",")})));if(hash!==lh.current){lh.current=hash;setOrders(arr);}setReady(true);};
-    load();const poll=setInterval(load,3000);return()=>clearInterval(poll);
+    load();const poll=setInterval(load,20000);return()=>clearInterval(poll);
   },[]);
   return[orders,ready];
 }
@@ -180,7 +180,7 @@ function useChecks(){
   const[checks,setLocal]=useState({});
   useEffect(()=>{
     const load=async()=>{const d=await fbRead(FB_SIMPLE);if(d)setLocal(d);};
-    load();const poll=setInterval(load,2500);return()=>clearInterval(poll);
+    load();const poll=setInterval(load,15000);return()=>clearInterval(poll);
   },[]);
   const toggle=useCallback(key=>{setLocal(prev=>{const nv=!prev[key];const next={...prev,[key]:nv};fbPatch(FB_SIMPLE,{[key]:nv});return next;});},[]);
   const clearKeys=useCallback(keys=>{setLocal(prev=>{const next={...prev};const patch={};keys.forEach(k=>{next[k]=false;patch[k]=false;});fbPatch(FB_SIMPLE,patch);return next;});},[]);
